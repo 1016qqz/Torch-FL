@@ -656,7 +656,9 @@ if(_flagos_is_cuda)
       target_compile_definitions(${LIBRARY_NAME} PRIVATE FLAGOS_HAVE_NVIDIA_CUDNN=1)
       target_include_directories(${LIBRARY_NAME} PRIVATE
         ${FLAGOS_NVIDIA_CUDNN_FRONTEND_INCLUDE_DIR} ${FLAGOS_NVIDIA_CUDNN_INCLUDE_DIR})
-      target_sources(${LIBRARY_NAME} PRIVATE native_host/backends/nvidia/cudnn_attention.cc)
+      target_sources(${LIBRARY_NAME} PRIVATE
+        native_host/backends/nvidia/cudnn_attention.cc
+        native_host/backends/nvidia/cudnn_attention_pack.cu)
       list(APPEND _torch_fl_link_libs ${FLAGOS_NVIDIA_CUDNN_LIBRARY})
     endif()
     find_path(FLAGOS_NVIDIA_CUTLASS_INCLUDE_DIR cutlass/cutlass.h

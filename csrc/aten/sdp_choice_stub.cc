@@ -465,30 +465,43 @@ at::Tensor WrapperScaledDotProductAttention(
         query, key, value, resolved_scale, is_causal);
   }
 #endif
-  // Training calls the composite body directly so backward records the
-  // autograd-aware PrivateUse1 leaf operations on the original tensors.
-  if (at::GradMode::is_enabled() &&
-      (query.requires_grad() || key.requires_grad() || value.requires_grad())) {
-    return at::native::scaled_dot_product_attention(
-        query, key, value, attn_mask, dropout_p, is_causal, scale, enable_gqa);
-  }
   using at::native::flagos::Backend;
   [[maybe_unused]] static const auto backend =
       at::native::flagos::HasBackendForOp(kSdpaOp)
       ? at::native::flagos::GetBackendForOp(kSdpaOp)
       : Backend::kNone;
-#if defined(FLAGOS_ACCEL_CUDA) && defined(FLAGOS_NATIVE_HOSTS)
-  if (backend == Backend::kNvidia && !attn_mask && dropout_p == 0) {
-#if defined(FLAGOS_HAVE_NVIDIA_CUDNN)
-    if (at::globalContext().userEnabledCuDNNSDP()) {
-      auto output = ::flagos::nvidia::TryCuDnnAttention(
-          query, key, value, is_causal, scale, enable_gqa);
+  // Training calls cuDNN SDPA forward+backward via custom autograd Function
+  // when eligible; otherwise fall through to the composite decomposition so
+  // backward records autograd-aware PrivateUse1 leaf operations.
+  if (at::GradMode::is_enabled() &&
+      (query.requires_grad() || key.requires_grad() || value.requires_grad())) {
+#if defined(FLAGOS_ACCEL_CUDA) && defined(FLAGOS_NATIVE_HOSTS) && defined(FLAGOS_HAVE_NVIDIA_CUDNN)
+    if (backend == Backend::kNvidia && dropout_p == 0.0 &&
+        at::globalContext().userEnabledCuDNNSDP()) {
+      auto output = ::flagos::nvidia::TryCuDnnAttentionAutograd(
+          query, key, value, attn_mask, is_causal, scale, enable_gqa);
       if (output.defined()) {
-        LogAttentionDispatch("vendor (cuDNN)");
+        LogAttentionDispatch("vendor (cuDNN autograd)");
         return output;
       }
     }
 #endif
+    return at::native::scaled_dot_product_attention(
+        query, key, value, attn_mask, dropout_p, is_causal, scale, enable_gqa);
+  }
+#if defined(FLAGOS_ACCEL_CUDA) && defined(FLAGOS_NATIVE_HOSTS)
+#if defined(FLAGOS_HAVE_NVIDIA_CUDNN)
+  if (backend == Backend::kNvidia && dropout_p == 0 &&
+      at::globalContext().userEnabledCuDNNSDP()) {
+    auto output = ::flagos::nvidia::TryCuDnnAttentionWithMask(
+        query, key, value, attn_mask, is_causal, scale, enable_gqa);
+    if (output.defined()) {
+      LogAttentionDispatch("vendor (cuDNN)");
+      return output;
+    }
+  }
+#endif
+  if (backend == Backend::kNvidia && !attn_mask && dropout_p == 0) {
 #ifdef FLAGOS_FLAGGEMS_PYTHON
     if (query.dim() == 4 && query.scalar_type() == at::kBFloat16 &&
         query.size(-1) <= 128 && query.size(2) > 1 &&
